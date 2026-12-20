@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overlay IRL DiAngeloTv</title>
+<!--
+  Overlay live IRL DiAngeloTv — à mettre en « widget navigateur » dans Moblin.
+  Paramètres d'URL :
+    chaine=diangelotv   chaîne Twitch (chat + abonnements)
+    ville=Paris         ville affichée (météo + heure locale). ville=auto = GPS du téléphone si permis
+    chat=0              cache le chat
+    test=1              simule des messages et des abonnements (pour régler la position)
+    fond=1              fond gris pour voir l'overlay dans un navigateur
+-->
+<style>
+  @import url("https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700&display=swap");
+  :root { --u: 1vmin; }  /* s'adapte en paysage comme en portrait */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body {
+    font-family: "Inter", system-ui, sans-serif; color: #fff;
+    text-shadow: 0 0 calc(0.4 * var(--u)) rgba(0,0,0,.9), 0 calc(0.15 * var(--u)) calc(0.3 * var(--u)) rgba(0,0,0,.9);
+  }
+  /* fond=1 : faux décor de rue (ciel → bâtiments → trottoir) pour voir l'overlay hors live */
+  body.fond { background:
+    linear-gradient(180deg, #8fb8de 0%, #c9dcea 30%, #7b7f86 31%, #5d6168 60%, #3b3d42 61%, #2a2b2f 100%); }
+
+  /* Une seule ligne discrète en haut à droite : 14:32 · ☀️ 31°C · Bangkok 🇹🇭 */
+  #infos {
+    position: absolute; top: calc(2 * var(--u)); right: calc(2.2 * var(--u));
+    font-size: calc(2.3 * var(--u)); font-weight: 700; white-space: nowrap;
+    display: flex; gap: calc(1 * var(--u)); align-items: baseline;
+  }
+  #infos .sep { opacity: .6; }
+  #heure { font-variant-numeric: tabular-nums; }
+  #date { display: none; }
+
+  /* Dernier soutien : une petite ligne en haut à gauche */
+  #soutiens {
+    position: absolute; top: calc(2 * var(--u)); left: calc(2.2 * var(--u));
+    font-size: calc(1.9 * var(--u)); font-weight: 600; display: none; opacity: .95;
+  }
+  #soutiens.visible { display: block; }
+  #soutiens b { font-weight: 700; }
+  #soutiens.nouveau { animation: clignote 1s ease-in-out 3; }
+  @keyframes clignote { 50% { opacity: .25; } }
+
+  /* Chat en bas à gauche : texte blanc, petit, sans cadre */
+  #chat {
+    position: absolute; left: calc(2.2 * var(--u)); bottom: calc(2.2 * var(--u));
+    width: calc(40 * var(--u)); max-height: 35%;
+    display: flex; flex-direction: column; justify-content: flex-end; gap: calc(0.35 * var(--u));
+    overflow: hidden;
+  }
+  .msg {
+    font-size: calc(1.9 * var(--u)); font-weight: 500; line-height: 1.3;
+    overflow-wrap: anywhere; animation: entre .3s ease-out; transition: opacity .8s;
+  }
+  /* Comme le chat Twitch : badges, pseudo en gras dans la couleur choisie sur Twitch, « : » blanc */
+  .msg .badge { height: 1.1em; vertical-align: -0.15em; margin-right: 0.25em; border-radius: 2px; }
+  .msg .auteur { font-weight: 700; }
+  .msg .deux { margin-right: 0.3em; }
+
+  /* « Dernier follow : Nom » — violet Twitch, même police que le chat */
+  #follow {
+    position: absolute; top: calc(2 * var(--u)); left: calc(2.2 * var(--u));
+    font-size: calc(2.1 * var(--u)); font-weight: 700; color: #fff; display: none;
+  }
+  #follow.visible { display: block; }
+  #follow .nom { color: #bf94ff; }
+  #follow.nouveau { animation: clignote 1s ease-in-out 3; }
+  #follow.visible ~ #soutiens { top: calc(5 * var(--u)); }
+  .msg img.emote { height: 1.3em; vertical-align: middle; margin: -0.2em 0.05em; }
+  .msg.part { opacity: 0; }
+  @keyframes entre { from { opacity: 0; } to { opacity: 1; } }
+
+  /* Alerte sub/raid : une ligne sobre en haut au centre */
+  #alerte {
+    position: absolute; top: calc(2 * var(--u)); left: 50%; transform: translateX(-50%);
+    font-size: calc(2.3 * var(--u)); font-weight: 600; white-space: nowrap;
+    opacity: 0; transition: opacity .5s; pointer-events: none;
+  }
+  #alerte.on { opacity: 1; }
+  #alerte .type, #alerte .qui { font-weight: 700; }
+</style>
+</head>
+<body>
+  <div id="follow">Dernier follow : <span class="nom"></span></div>
+  <div id="soutiens"><div id="soutiens-liste"></div></div>
+
+  <div id="infos">
+    <span id="heure">--:--</span><span id="date"></span>
+    <span class="sep">·</span><span id="meteo"></span>
+    <span class="sep">·</span><span id="ville"></span>
+  </div>
+
+  <div id="chat"></div>
+
+  <div id="alerte"><span class="qui"></span> <span class="detail"></span><span class="type" hidden></span></div>
+
+<script>
+(() => {
+  const p = new URLSearchParams(location.search);
+  const CHAINE = (p.get("chaine") || "diangelotv").toLowerCase().replace(/^#/, "");
+  const VILLE = p.get("ville") || "Paris";
+  const TEST = p.get("test") === "1";
+  const MAX_MSG = 7;           // messages affichés au maximum
+  const DUREE_MSG = 45000;     // un message disparaît après 45 s
+  if (p.get("fond") === "1") document.body.classList.add("fond");
+  if (p.get("chat") === "0") document.getElementById("chat").style.display = "none";
+
+  // ================= Heure + date =================
+  let fuseau = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  function majHeure() {
+    const d = new Date();
+    document.getElementById("heure").textContent =
+      d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: fuseau });
+    document.getElementById("date").textContent =
+      d.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: fuseau });
+  }
+  setInterval(majHeure, 1000); majHeure();
+
+  // ================= Météo (Open-Meteo, gratuit, sans clé) =================
+  const WMO = {
+    0: ["☀️", "Ensoleillé"], 1: ["🌤️", "Plutôt dégagé"], 2: ["⛅", "Nuageux"], 3: ["☁️", "Couvert"],
+    45: ["🌫️", "Brouillard"], 48: ["🌫️", "Brouillard"],
+    51: ["🌦️", "Bruine"], 53: ["🌦️", "Bruine"], 55: ["🌦️", "Bruine"], 56: ["🌧️", "Bruine glacée"], 57: ["🌧️", "Bruine glacée"],
+    61: ["🌧️", "Pluie"], 63: ["🌧️", "Pluie"], 65: ["🌧️", "Forte pluie"], 66: ["🌧️", "Pluie glacée"], 67: ["🌧️", "Pluie glacée"],
+    71: ["🌨️", "Neige"], 73: ["🌨️", "Neige"], 75: ["❄️", "Forte neige"], 77: ["🌨️", "Neige"],
+    80: ["🌦️", "Averses"], 81: ["🌧️", "Averses"], 82: ["⛈️", "Grosses averses"], 85: ["🌨️", "Averses de neige"], 86: ["🌨️", "Averses de neige"],
+    95: ["⛈️", "Orage"], 96: ["⛈️", "Orage"], 99: ["⛈️", "Orage"]
+  };
+  const drapeau = cc => cc ? String.fromCodePoint(...[...cc.toUpperCase()].map(c => 0x1F1E6 + c.charCodeAt(0) - 65)) : "";
+  let lieu = null; // { lat, lon, nom, pays }
+
+  async function lieuParNom(nom) {
+    const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(nom)}&count=1&language=fr`);
+    const j = await r.json();
+    if (!j.results || !j.results.length) throw new Error("ville introuvable");
+    const v = j.results[0];
+    return { lat: v.latitude, lon: v.longitude, nom: v.name, pays: v.country_code, fuseau: v.timezone };
+  }
+  function lieuParGPS() {
+    return new Promise((ok, ko) => {
+      if (!navigator.geolocation) return ko(new Error("pas de GPS"));
+      navigator.geolocation.getCurrentPosition(async pos => {
+        try {
+          const { latitude: lat, longitude: lon } = pos.coords;
+          const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=fr`);
+          const j = await r.json();
+          ok({ lat, lon, nom: j.city || j.locality || "", pays: j.countryCode });
+        } catch (e) { ko(e); }
+      }, ko, { timeout: 15000, maximumAge: 300000 });
+    });
+  }
+  async function majMeteo() {
+    try {
+      if (VILLE.toLowerCase() === "auto") {
+        try { lieu = await lieuParGPS(); } catch (e) { if (!lieu) lieu = await lieuParNom("Paris"); }
+      } else if (!lieu) {
+        lieu = await lieuParNom(VILLE);
+      }
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lieu.lat}&longitude=${lieu.lon}&current=temperature_2m,weather_code,is_day&timezone=auto`);
+      const j = await r.json();
+      if (j.timezone) { fuseau = j.timezone; majHeure(); }
+      const c = j.current;
+      let [ico, txt] = WMO[c.weather_code] || ["🌡️", ""];
+      if (!c.is_day && c.weather_code <= 1) ico = "🌙";
+      document.getElementById("meteo").textContent = `${ico} ${Math.round(c.temperature_2m)}°C`;
+      document.getElementById("ville").textContent = `${lieu.nom} ${drapeau(lieu.pays)}`;
+    } catch (e) {
+      document.getElementById("ville").textContent = VILLE === "auto" ? "" : VILLE;
+    }
+  }
+  majMeteo(); setInterval(majMeteo, 10 * 60 * 1000);
+
+  // ================= Derniers soutiens (gardés d'un live à l'autre) =================
+  const CLE = "diangelotv-soutiens";
+  let soutiens = [];
+  if (!TEST) try { soutiens = JSON.parse(localStorage.getItem(CLE) || "[]"); } catch (e) {}
+  function afficherSoutiens() {
+    const box = document.getElementById("soutiens");
+    const liste = document.getElementById("soutiens-liste");
+    liste.innerHTML = "";
+    soutiens.slice(0, 1).forEach(s => {   // seulement le dernier, sur une ligne
+      const b = document.createElement("b"); b.textContent = s.qui;
+      liste.append(s.ico + " ", b, " " + s.quoi);
+    });
+    box.classList.toggle("visible", soutiens.length > 0);
+  }
+  function ajouterSoutien(ico, qui, quoi, typeAlerte, detail) {
+    soutiens.unshift({ ico, qui, quoi });
+    soutiens = soutiens.slice(0, 3);
+    if (!TEST) try { localStorage.setItem(CLE, JSON.stringify(soutiens)); } catch (e) {}
+    afficherSoutiens();
+    // Pas d'alerte au centre : la ligne en haut à gauche clignote doucement 3 fois
+    const box = document.getElementById("soutiens");
+    box.classList.remove("nouveau"); void box.offsetWidth; box.classList.add("nouveau");
+  }
+  afficherSoutiens();
+
+  // ================= Alerte au centre =================
+  const fileAlertes = []; let alerteEnCours = false;
+  function alerte(type, qui, detail) { fileAlertes.push({ type, qui, detail }); suivante(); }
+  function suivante() {
+    if (alerteEnCours || !fileAlertes.length) return;
+    alerteEnCours = true;
+    const a = fileAlertes.shift(), el = document.getElementById("alerte");
+    el.querySelector(".type").textContent = a.type;
+    el.querySelector(".qui").textContent = a.qui;
+    el.querySelector(".detail").textContent = a.detail || "";
+    el.classList.add("on");
+    // L'infos de droite reste visible ; l'alerte est une simple ligne au centre pendant 5 s
+    setTimeout(() => { el.classList.remove("on"); setTimeout(() => { alerteEnCours = false; suivante(); }, 600); }, 5000);
+  }
+
+  // ================= Chat Twitch (lecture anonyme, aucune clé) =================
+  const chat = document.getElementById("chat");
+  function texteAvecEmotes(texte, emotesTag) {
+    const frag = document.createDocumentFragment();
+    const car = Array.from(texte);
+    const places = [];
+    if (emotesTag) emotesTag.split("/").forEach(e => {
+      const [id, pos] = e.split(":");
+      (pos || "").split(",").forEach(r => { const [a, b] = r.split("-").map(Number); places.push({ id, a, b }); });
+    });
+    places.sort((x, y) => x.a - y.a);
+    let i = 0;
+    for (const e of places) {
+      if (e.a > i) frag.append(car.slice(i, e.a).join(""));
+      const img = document.createElement("img");
+      img.className = "emote";
+      img.src = `https://static-cdn.jtvnw.net/emoticons/v2/${e.id}/default/dark/2.0`;
+      img.alt = car.slice(e.a, e.b + 1).join("");
+      frag.append(img);
+      i = e.b + 1;
+    }
+    if (i < car.length) frag.append(car.slice(i).join(""));
+    return frag;
+  }
+  // Couleurs que Twitch donne aux pseudos qui n'en ont pas choisi
+  const COULEURS_TWITCH = ["#FF0000", "#0000FF", "#008000", "#B22222", "#FF7F50", "#9ACD32", "#FF4500",
+    "#2E8B57", "#DAA520", "#D2691E", "#5F9EA0", "#1E90FF", "#FF69B4", "#8A2BE2", "#00FF7F"];
+  function couleurParDefaut(nom) {
+    let h = 0; for (const c of nom.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return COULEURS_TWITCH[h % COULEURS_TWITCH.length];
+  }
+  // Comme Twitch en mode sombre : un pseudo trop foncé est éclairci pour rester lisible
+  function lisible(hex) {
+    const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (lum < 110) { const k = 0.45; r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k; }
+    return `rgb(${r | 0},${g | 0},${b | 0})`;
+  }
+  // Badges : de base streamer / modo / VIP ; avec la connexion Twitch, tous (dont tes badges d'abonné)
+  const BADGES = {
+    broadcaster: "https://static-cdn.jtvnw.net/badges/v1/5527c58c-fb7d-422d-b71b-f309dcb85cc1/2",
+    moderator: "https://static-cdn.jtvnw.net/badges/v1/3267646d-33f0-4b17-b3df-f923a41db1d0/2",
+    vip: "https://static-cdn.jtvnw.net/badges/v1/b817aba4-fad8-49e2-b88a-7cc744dfa6ec/2"
+  };
+  function ajouterMessage(t, texte, classe) {
+    const m = document.createElement("div");
+    m.className = "msg carte" + (classe ? " " + classe : "");
+    m.dataset.id = t.id || "";
+    m.dataset.user = (t["user-id"] || "");
+    (t.badges || "").split(",").filter(Boolean).forEach(b => {
+      const url = BADGES[b] || BADGES[b.split("/")[0]];
+      if (!url) return;
+      const img = document.createElement("img");
+      img.className = "badge"; img.src = url; img.onerror = () => img.remove();
+      m.append(img);
+    });
+    const a = document.createElement("span");
+    a.className = "auteur";
+    const nom = t["display-name"] || t.login || "?";
+    a.style.color = lisible(t.color || couleurParDefaut(nom));
+    a.textContent = nom;
+    const deux = document.createElement("span");
+    deux.className = "deux"; deux.textContent = ":";
+    m.append(a, deux, texteAvecEmotes(texte, t.emotes));
+    chat.append(m);
+    while (chat.children.length > MAX_MSG) chat.firstChild.remove();
+    setTimeout(() => { m.classList.add("part"); setTimeout(() => m.remove(), 900); }, DUREE_MSG);
+  }
+  function parse(ligne) {
+    const o = { tags: {} };
+    let reste = ligne;
+    if (reste[0] === "@") {
+      const fin = reste.indexOf(" ");
+      reste.slice(1, fin).split(";").forEach(kv => {
+        const i = kv.indexOf("=");
+        o.tags[kv.slice(0, i)] = kv.slice(i + 1).replace(/\\s/g, " ").replace(/\\:/g, ";").replace(/\\\\/g, "\\");
+      });
+      reste = reste.slice(fin + 1);
+    }
+    if (reste[0] === ":") reste = reste.slice(reste.indexOf(" ") + 1);
+    const deux = reste.indexOf(" :");
+    o.texte = deux >= 0 ? reste.slice(deux + 2) : "";
+    const avant = deux >= 0 ? reste.slice(0, deux) : reste;
+    o.cmd = avant.split(" ")[0];
+    return o;
+  }
+  function gererUsernotice(t, texte) {
+    const qui = t["display-name"] || t.login || "Quelqu'un";
+    const id = t["msg-id"];
+    if (id === "sub" || id === "resub") {
+      const mois = Number(t["msg-param-cumulative-months"] || 1);
+      ajouterSoutien("⭐", qui, mois > 1 ? `abonné ${mois} mois` : "nouvel abonné", "Nouvel abonnement", mois > 1 ? `${mois} mois d'abonnement 💜` : "Merci pour l'abonnement 💜");
+    } else if (id === "subgift") {
+      ajouterSoutien("🎁", qui, `offre un sub à ${t["msg-param-recipient-display-name"]}`, "Sub offert", `à ${t["msg-param-recipient-display-name"]} 💜`);
+    } else if (id === "submysterygift") {
+      const n = t["msg-param-mass-gift-count"] || "?";
+      ajouterSoutien("🎁", qui, `offre ${n} subs`, "Subs offerts", `${n} abonnements offerts à la commu 💜`);
+    } else if (id === "raid") {
+      const n = t["msg-param-viewerCount"] || "?";
+      ajouterSoutien("🚀", qui, `raid de ${n}`, "Raid", `arrive avec ${n} viewers !`);
+    } else if (id === "giftpaidupgrade" || id === "anongiftpaidupgrade") {
+      ajouterSoutien("⭐", qui, "garde son sub", "Abonnement", "Merci de rester 💜");
+    }
+    if (texte) ajouterMessage(t, texte);
+  }
+  let ws, delai = 2000;
+  function connecter() {
+    ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+    ws.onopen = () => {
+      delai = 2000;
+      ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
+      ws.send("PASS SCHMOOPIIE");
+      ws.send("NICK justinfan" + Math.floor(10000 + Math.random() * 80000));
+      ws.send("JOIN #" + CHAINE);
+    };
+    ws.onmessage = ev => {
+      ev.data.split("\r\n").filter(Boolean).forEach(l => {
+        if (l.startsWith("PING")) { ws.send("PONG :tmi.twitch.tv"); return; }
+        const m = parse(l);
+        if (m.cmd === "PRIVMSG") {
+          if (m.tags.bits) {
+            ajouterSoutien("💎", m.tags["display-name"], `${m.tags.bits} bits`, "Bits", `${m.tags.bits} bits 💜`);
+            ajouterMessage(m.tags, m.texte, "bits");
+          } else if (!m.texte.startsWith("!")) {
+            ajouterMessage(m.tags, m.texte);
+          }
+        } else if (m.cmd === "USERNOTICE") {
+          gererUsernotice(m.tags, m.texte);
+        } else if (m.cmd === "CLEARMSG") {          // message supprimé par un modo
+          chat.querySelectorAll(`.msg[data-id="${m.tags["target-msg-id"]}"]`).forEach(e => e.remove());
+        } else if (m.cmd === "CLEARCHAT") {         // timeout / ban / chat vidé
+          const uid = m.tags["target-user-id"];
+          chat.querySelectorAll(uid ? `.msg[data-user="${uid}"]` : ".msg").forEach(e => e.remove());
+        }
+      });
+    };
+    ws.onclose = () => { setTimeout(connecter, delai); delai = Math.min(delai * 2, 30000); };
+  }
+  connecter(); // même avec chat=0 : on écoute toujours les abonnements
+
+  // ================= Dernier follow (API Twitch, il faut client= et token= dans l'adresse) =================
+  // Le token se récupère une fois avec connexion.html (droit « moderator:read:followers »).
+  const CLIENT = p.get("client"), TOKEN = p.get("token");
+  const CLE_FOLLOW = "diangelotv-dernier-follow";
+  function afficherFollow(nom, nouveau) {
+    if (!nom) return;
+    const el = document.getElementById("follow");
+    el.querySelector(".nom").textContent = nom;
+    el.classList.add("visible");
+    if (nouveau) { el.classList.remove("nouveau"); void el.offsetWidth; el.classList.add("nouveau"); }
+  }
+  if (!TEST) try { afficherFollow(localStorage.getItem(CLE_FOLLOW)); } catch (e) {}
+  if (CLIENT && TOKEN && !TEST) {
+    const H = { "Client-Id": CLIENT, "Authorization": "Bearer " + TOKEN };
+    const api = chemin => fetch("https://api.twitch.tv/helix/" + chemin, { headers: H }).then(r => {
+      if (!r.ok) throw new Error("Twitch " + r.status); return r.json();
+    });
+    (async () => {
+      try {
+        const id = (await api("users?login=" + CHAINE)).data[0].id;
+        // tous les badges (globaux + ceux de ta chaîne, dont abonné)
+        for (const src of ["chat/badges/global", "chat/badges?broadcaster_id=" + id]) {
+          try {
+            (await api(src)).data.forEach(s => s.versions.forEach(v => { BADGES[s.set_id + "/" + v.id] = v.image_url_2x; }));
+          } catch (e) {}
+        }
+        let dernier = null;
+        const verifier = async () => {
+          try {
+            const f = (await api(`channels/followers?broadcaster_id=${id}&first=1`)).data[0];
+            if (f && f.user_name !== dernier) {
+              afficherFollow(f.user_name, dernier !== null);
+              dernier = f.user_name;
+              try { localStorage.setItem(CLE_FOLLOW, f.user_name); } catch (e) {}
+            }
+          } catch (e) {}
+        };
+        verifier(); setInterval(verifier, 20000);   // toutes les 20 s
+      } catch (e) { /* token expiré : refaire connexion.html */ }
+    })();
+  }
+
+  // ================= Mode test =================
+  if (TEST) {
+    const faux = [
+      ["Karim_93", "#FF7F50", "", "Wsh Angelo t'es où là ??"],
+      ["lea_prs", "", "vip/1", "la vue est trop belle"],
+      ["Tonton_Mix", "#9ACD32", "moderator/1", "montre la rue derrière toi"],
+      ["MamadouOff", "#1E90FF", "", "GG le live IRL 🔥🔥"],
+      ["DiAngeloTv", "#9146FF", "broadcaster/1", "on part manger un pad thaï"],
+      ["nina_vibes", "", "", "il fait combien là-bas ?"]
+    ];
+    let k = 0;
+    const suivantFaux = () => { const [n, c, b, t] = faux[k++ % faux.length]; ajouterMessage({ "display-name": n, color: c, badges: b }, t); };
+    for (let i = 0; i < 6; i++) suivantFaux();
+    setInterval(suivantFaux, 2500);
+    afficherFollow("Sarah_lpz");
+    setTimeout(() => afficherFollow("Yanis.mp4", true), 8000);
+    ajouterSoutien("⭐", "Karim_93", "nouvel abonné", "Nouvel abonnement", "Merci pour l'abonnement 💜");
+    setTimeout(() => ajouterSoutien("🎁", "lea.prs", "offre 5 subs", "Subs offerts", "5 abonnements offerts à la commu 💜"), 13000);
+    setTimeout(() => ajouterSoutien("🚀", "UnStreamerPote", "raid de 42", "Raid", "arrive avec 42 viewers !"), 22000);
+  }
+})();
+</script>
+</body>
+</html>

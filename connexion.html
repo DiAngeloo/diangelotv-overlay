@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connexion Twitch — overlay IRL DiAngeloTv</title>
+<style>
+  body { font-family: Inter, system-ui, sans-serif; background: #0e0e10; color: #efeff1; max-width: 640px; margin: 40px auto; padding: 0 20px; line-height: 1.5; }
+  h1 { font-size: 22px; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 6px; border: 1px solid #3a3a3d; background: #18181b; color: #fff; font: inherit; }
+  textarea { height: 140px; font-family: monospace; font-size: 13px; }
+  button { margin-top: 12px; padding: 10px 18px; border: 0; border-radius: 6px; background: #9146ff; color: #fff; font-weight: 700; font: inherit; cursor: pointer; }
+  .petit { font-size: 13px; color: #adadb8; }
+</style>
+</head>
+<body>
+  <h1>Connexion Twitch pour l'overlay (dernier follow + badges)</h1>
+  <div id="etape1">
+    <p>1. Colle le <b>Client ID</b> de ton application Twitch (dev.twitch.tv → Console → Applications).</p>
+    <input id="client" placeholder="Client ID">
+    <p>2. Ville par défaut de l'overlay :</p>
+    <input id="ville" value="Paris">
+    <button id="go">Se connecter avec Twitch</button>
+    <p class="petit">Seul droit demandé : lire la liste de tes followers. Rien n'est envoyé ailleurs que chez Twitch.</p>
+  </div>
+  <div id="etape2" hidden>
+    <p>✅ Connecté. Copie cette adresse et colle-la dans le widget Navigateur de Moblin :</p>
+    <textarea id="url" readonly></textarea>
+    <button id="copier">Copier</button>
+    <p class="petit">⚠️ Cette adresse contient ta clé d'accès Twitch : ne la montre pas en live et ne la partage pas. Si l'overlay n'affiche plus le dernier follow (clé expirée), refais cette page.</p>
+  </div>
+<script>
+  const ici = location.origin + location.pathname;
+  const overlay = ici.replace(/connexion\.html$/, "overlay.html");
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get("access_token")) {
+    const s = JSON.parse(sessionStorage.getItem("irl") || "{}");
+    const u = `${overlay}?ville=${encodeURIComponent(s.ville || "Paris")}&client=${encodeURIComponent(s.client || "")}&token=${encodeURIComponent(h.get("access_token"))}`;
+    history.replaceState(null, "", ici);           // on enlève la clé de la barre d'adresse
+    document.getElementById("etape1").hidden = true;
+    document.getElementById("etape2").hidden = false;
+    document.getElementById("url").value = u;
+  }
+  document.getElementById("go").onclick = () => {
+    const client = document.getElementById("client").value.trim();
+    if (!client) return alert("Il manque le Client ID");
+    sessionStorage.setItem("irl", JSON.stringify({ client, ville: document.getElementById("ville").value.trim() }));
+    location.href = "https://id.twitch.tv/oauth2/authorize?response_type=token" +
+      "&client_id=" + encodeURIComponent(client) +
+      "&redirect_uri=" + encodeURIComponent(ici) +
+      "&scope=" + encodeURIComponent("moderator:read:followers");
+  };
+  document.getElementById("copier").onclick = () => {
+    navigator.clipboard.writeText(document.getElementById("url").value);
+    document.getElementById("copier").textContent = "Copié ✔";
+  };
+</script>
+</body>
+</html>
